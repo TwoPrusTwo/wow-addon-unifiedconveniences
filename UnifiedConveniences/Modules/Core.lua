@@ -34,10 +34,10 @@ local numberInputWidth = 96
 local numberInputHeight = 22
 local settingsButtonGap = 5
 local settingsButtonWidth = 200
-local tooltipDialogWidth, tooltipDialogHeight = 530, 480
-local tooltipContentPadding = 4
-local tooltipCheckboxInset = 16
-local tooltipDialogButtonWidth = 96
+local settingsDialogWidth, settingsDialogHeight = 530, 480
+local dialogContentPadding = 4
+local dialogCheckboxInset = 16
+local dialogButtonWidth = 96
 local tooltipSearchHeight = 22
 local indicatorCategories = addon.friendlyIndicatorCategories
 local colourModes = { "Default", "Class", "Custom" }
@@ -50,6 +50,7 @@ local mouseAnchorDefaults = {
     verticalOffset = 0,
 }
 local defaults = {
+    announceVersion = false,
     craftTimerEnabled = false,
     showTransportDestinations = false,
     transportVerticalOffset = 10,
@@ -618,9 +619,9 @@ local function CreateTooltipDialogSearch(dialog)
     return search
 end
 
-local function CreateTooltipDialogButton(dialog, corner, text)
+local function CreateSettingsDialogButton(dialog, corner, text)
     local button = CreateFrame("Button", nil, dialog, "MagicButtonTemplate")
-    button:SetWidth(tooltipDialogButtonWidth)
+    button:SetWidth(dialogButtonWidth)
     button:SetPoint(corner, dialog, corner)
     -- A Lua-created button receives its corner anchor after the template's OnLoad.
     MagicButton_OnLoad(button)
@@ -628,31 +629,64 @@ local function CreateTooltipDialogButton(dialog, corner, text)
     return button
 end
 
-local function CreateTooltipIDDialog(panel, categories)
-    local dialog = CreateFrame("Frame", "UCTooltipIDsDialog", panel, "ButtonFrameTemplate")
+local function CreateSettingsDialog(panel, name, heading)
+    local dialog = CreateFrame("Frame", name, panel, "ButtonFrameTemplate")
     dialog:Hide()
-    dialog:SetSize(tooltipDialogWidth, tooltipDialogHeight)
+    dialog:SetSize(settingsDialogWidth, settingsDialogHeight)
     dialog:SetPoint("CENTER")
     dialog:SetFrameStrata("DIALOG")
     dialog:EnableMouse(true)
-    dialog:SetTitle("Tooltip IDs")
+    dialog:SetTitle(heading)
     if ButtonFrameTemplate_HidePortrait then
         ButtonFrameTemplate_HidePortrait(dialog)
     end
     UISpecialFrames[#UISpecialFrames + 1] = dialog:GetName()
+    return dialog
+end
 
-    local search = CreateTooltipDialogSearch(dialog)
+local function CreateDialogBody(dialog)
     local inset = dialog.Inset
     local scrollBar = CreateFrame("EventFrame", nil, inset, "MinimalScrollBar")
     local stepperWidth = math.max(scrollBar.Back:GetWidth(), scrollBar.Forward:GetWidth())
-    local scrollBarPadding = tooltipContentPadding + (stepperWidth - scrollBar:GetWidth()) / 2
-    scrollBar:SetPoint("TOPRIGHT", inset, "TOPRIGHT", -scrollBarPadding, -tooltipContentPadding)
-    scrollBar:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -scrollBarPadding, tooltipContentPadding)
+    local scrollBarPadding = dialogContentPadding + (stepperWidth - scrollBar:GetWidth()) / 2
+    scrollBar:SetPoint("TOPRIGHT", inset, "TOPRIGHT", -scrollBarPadding, -dialogContentPadding)
+    scrollBar:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -scrollBarPadding, dialogContentPadding)
 
     local scroll = CreateFrame("ScrollFrame", nil, inset)
-    scroll:SetPoint("TOPLEFT", inset, "TOPLEFT", tooltipContentPadding, -tooltipContentPadding)
+    scroll:SetPoint("TOPLEFT", inset, "TOPLEFT", dialogContentPadding, -dialogContentPadding)
     scroll:SetPoint("BOTTOMRIGHT", scrollBar, "BOTTOMLEFT", -scrollBarPadding, 0)
-    local body = CreateScrollBody(scroll, scrollBar)
+    return CreateScrollBody(scroll, scrollBar), scroll
+end
+
+local function CreateDialogCheckbox(row, label, name, description, onChange)
+    local checkbox = CreateCheckbox(row, name, description, onChange)
+    checkbox:ClearAllPoints()
+    checkbox:SetPoint("RIGHT", row, "RIGHT", -dialogCheckboxInset, 0)
+    label:SetPoint("RIGHT", checkbox, "LEFT", -settingsButtonGap, 0)
+    return checkbox
+end
+
+local function AddDialogButtons(dialog, onDefaults)
+    local defaultsButton = CreateSettingsDialogButton(dialog, "BOTTOMLEFT", "Defaults")
+    defaultsButton:SetScript("OnClick", onDefaults)
+    local close = function() dialog:Hide() end
+    local closeButton = CreateSettingsDialogButton(dialog, "BOTTOMRIGHT", CLOSE)
+    closeButton:SetScript("OnClick", close)
+    dialog.CloseButton:SetScript("OnClick", close)
+end
+
+local function CreateConfigureButton(row, checkbox, onClick)
+    local button = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    button:SetWidth(settingsButtonWidth)
+    button:SetPoint("LEFT", checkbox, "RIGHT", settingsButtonGap, 0)
+    button:SetText("Configure")
+    button:SetScript("OnClick", onClick)
+end
+
+local function CreateTooltipIDDialog(panel, categories)
+    local dialog = CreateSettingsDialog(panel, "UCTooltipIDsDialog", "Tooltip IDs")
+    local search = CreateTooltipDialogSearch(dialog)
+    local body, scroll = CreateDialogBody(dialog)
     local noMatches = AddText(body, "No matching settings", "GameFontHighlight",
         settingsRowLeft + settingsSectionInset, -settingsListPadding)
     local checkboxes, sections = {}, {}
@@ -663,13 +697,9 @@ local function CreateTooltipIDDialog(panel, categories)
         for _, category in ipairs(group) do
             local key, name = unpack(category)
             local row, label = CreateSettingRow(body, name, 0)
-            local checkbox = CreateCheckbox(row, name, nil, function(value)
+            checkboxes[key] = CreateDialogCheckbox(row, label, name, nil, function(value)
                 categories[key] = value
             end)
-            checkbox:ClearAllPoints()
-            checkbox:SetPoint("RIGHT", row, "RIGHT", -tooltipCheckboxInset, 0)
-            label:SetPoint("RIGHT", checkbox, "LEFT", -settingsButtonGap, 0)
-            checkboxes[key] = checkbox
             section.rows[#section.rows + 1] = { frame = row, name = name:lower() }
         end
     end
@@ -709,15 +739,10 @@ local function CreateTooltipIDDialog(panel, categories)
         end
     end
 
-    local defaultsButton = CreateTooltipDialogButton(dialog, "BOTTOMLEFT", "Defaults")
-    defaultsButton:SetScript("OnClick", function()
+    AddDialogButtons(dialog, function()
         addon.ApplyTooltipIDDefaults(categories, true)
         Refresh()
     end)
-
-    local closeButton = CreateTooltipDialogButton(dialog, "BOTTOMRIGHT", CLOSE)
-    closeButton:SetScript("OnClick", function() dialog:Hide() end)
-    dialog.CloseButton:SetScript("OnClick", function() dialog:Hide() end)
     dialog:SetScript("OnShow", function()
         search:SetText("")
         Filter()
@@ -751,12 +776,8 @@ local function CreateTooltipRows(body, panel, y, anchor, ids, refreshAnchor)
     local checkbox = CreateCheckbox(row, "Show IDs", "Show selected identifiers in tooltips.", function(value)
         ids.enabled = value
     end)
-    local button = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-    button:SetWidth(settingsButtonWidth)
-    button:SetPoint("LEFT", checkbox, "RIGHT", settingsButtonGap, 0)
-    button:SetText("Configure")
     local dialog, refreshDialog
-    button:SetScript("OnClick", function()
+    CreateConfigureButton(row, checkbox, function()
         if not dialog then
             dialog, refreshDialog = CreateTooltipIDDialog(panel, ids.categories)
         end
@@ -783,19 +804,178 @@ local function CreateTooltipRows(body, panel, y, anchor, ids, refreshAnchor)
     return y - settingsRowStep, RefreshOffsets, RefreshControls, CloseDialog
 end
 
-local function RegisterDebugOptions(parentCategory, settings, setSimpleNameplatesEnabled)
+local function CreateLootSparklesDialog(panel, settings, lootSparkles)
+    local dialog = CreateSettingsDialog(panel, "UCLootSparklesDialog", "Loot Sparkles")
+    ButtonFrameTemplate_HideAttic(dialog)
+
+    local body = CreateDialogBody(dialog)
+    local checkboxes, swatches = {}, {}
+    local preview = {}
+
+    local function RefreshSwatch(key)
+        local colour = preview.key == key and preview.colour or addon.GetLootSparkleColour(settings, key)
+        swatches[key]:SetColorRGB(colour.r, colour.g, colour.b)
+    end
+
+    local function FinishColour(save)
+        local key = preview.key
+        if key then
+            if save then
+                settings.colours[key] = preview.colour
+            end
+            preview.key, preview.colour = nil, nil
+            RefreshSwatch(key)
+        end
+    end
+
+    local function CancelColour()
+        if ColorPickerFrame:IsShown() and ColorPickerFrame:GetExtraInfo() == preview then
+            ColorPickerFrame:OnCancel()
+        else
+            FinishColour(false)
+        end
+    end
+
+    local function SaveColour()
+        if ColorPickerFrame:GetExtraInfo() == preview then
+            FinishColour(true)
+        end
+    end
+    -- Native controller confirmation can call OnOkay without clicking the button.
+    hooksecurefunc(ColorPickerFrame, "OnOkay", SaveColour)
+    ColorPickerFrame.Footer.OkayButton:HookScript("OnClick", SaveColour)
+
+    ColorPickerFrame.Content.HexBox:HookScript("OnTextChanged", function(box, userInput)
+        if userInput and preview.key and ColorPickerFrame:GetExtraInfo() == preview
+            and box:GetText():match("^%x%x%x%x%x%x$") then
+            -- Apply a complete hex value through the native picker before OK.
+            box:OnEnterPressed()
+        end
+    end)
+
+    local function OpenColour(key)
+        CancelColour()
+        local colour = addon.GetLootSparkleColour(settings, key)
+        preview.key, preview.colour = key, { r = colour.r, g = colour.g, b = colour.b }
+        ColorPickerFrame:SetupColorPickerAndShow({
+            r = colour.r, g = colour.g, b = colour.b,
+            hasOpacity = false,
+            extraInfo = preview,
+            swatchFunc = function()
+                local r, g, b = ColorPickerFrame:GetColorRGB()
+                preview.colour = { r = r, g = g, b = b }
+                RefreshSwatch(key)
+            end,
+            cancelFunc = function() FinishColour(false) end,
+        })
+    end
+
+    local swatchWidth
+    local y = CreateSectionHeading(body, "General", -settingsListPadding)
+    local function AddRows(options)
+        for _, option in ipairs(options) do
+            local key, name, description = unpack(option)
+            local row, label = CreateSettingRow(body, name, y)
+            checkboxes[key] = CreateDialogCheckbox(row, label, name, description, function(value)
+                settings[key] = value
+                lootSparkles.Refresh()
+            end)
+            if key ~= "auto" then
+                local swatch = CreateFrame("Button", nil, row, "ColorSwatchTemplate")
+                swatch:SetPoint("RIGHT", row, "RIGHT", -dialogCheckboxInset, 0)
+                swatch:SetScript("OnClick", function() OpenColour(key) end)
+                swatches[key] = swatch
+                swatchWidth = swatch:GetWidth()
+            end
+            y = y - settingsRowStep
+        end
+    end
+    AddRows(addon.lootSparkleCategories)
+    y = CreateSectionHeading(body, "Gathering", y)
+    AddRows(addon.lootSparkleGathering)
+    local checkboxInset = dialogCheckboxInset + swatchWidth + settingsButtonGap
+    for _, checkbox in pairs(checkboxes) do
+        checkbox:SetPoint("RIGHT", checkbox:GetParent(), "RIGHT", -checkboxInset, 0)
+    end
+    local notice = AddText(body, "Enable Interact Key in Gameplay > Controls to show Loot Sparkles.",
+        "GameFontHighlight", settingsRowLeft + settingsSectionInset, y)
+
+    local function Refresh(reset)
+        if reset then
+            CancelColour()
+        end
+        for key, checkbox in pairs(checkboxes) do
+            checkbox:SetChecked(settings[key])
+        end
+        for key in pairs(swatches) do
+            RefreshSwatch(key)
+        end
+        local showNotice = lootSparkles.NeedsInteractKey()
+        notice:SetShown(showNotice)
+        body:SetHeight(-y + settingsListPadding + (showNotice and settingsRowStep or 0))
+    end
+    AddDialogButtons(dialog, function()
+        CancelColour()
+        addon.ApplyLootSparkleFilterDefaults(settings, true)
+        lootSparkles.Refresh()
+        Refresh()
+    end)
+    dialog:SetScript("OnShow", function() Refresh() end)
+    dialog:SetScript("OnHide", CancelColour)
+    return dialog, Refresh
+end
+
+local function CreateLootSparklesRow(body, panel, y, settings, lootSparkles)
+    local heading = "Loot Sparkles"
+    local row = CreateSettingRow(body, heading, y)
+    local checkbox = CreateCheckbox(row, heading, "Highlight the nearby world object selected by Interact Key.", function(value)
+        settings.enabled = value
+        lootSparkles.Refresh()
+    end)
+    local dialog, refreshDialog
+    CreateConfigureButton(row, checkbox, function()
+        if not dialog then
+            dialog, refreshDialog = CreateLootSparklesDialog(panel, settings, lootSparkles)
+        end
+        dialog:Show()
+    end)
+    local function Refresh(reset)
+        checkbox:SetChecked(settings.enabled)
+        if dialog and dialog:IsShown() then
+            refreshDialog(reset)
+        end
+    end
+    local function Close()
+        if dialog then
+            dialog:Hide()
+        end
+    end
+    return Refresh, Close
+end
+
+local function RegisterDebugOptions(parentCategory, db, setSimpleNameplatesEnabled)
     local panel, defaultsButton = CreateOptionsPanel("Debug")
     local body = CreateSettingsBody(panel)
+    local y = -settingsListPadding
     local label = "Simple Nameplates"
-    local row = CreateSettingRow(body, label, -settingsListPadding)
-    local checkbox = CreateCheckbox(row, label, "Allow nearby simple plates when native and addon nameplates are off.", setSimpleNameplatesEnabled)
-    body:SetHeight(settingsRowHeight + settingsListPadding * 2)
+    local row = CreateSettingRow(body, label, y)
+    local simpleNameplates = CreateCheckbox(row, label, "Allow nearby simple plates when native and addon nameplates are off.", setSimpleNameplatesEnabled)
+
+    y = y - settingsRowStep
+    local announceLabel = "Announce Version"
+    local announceRow = CreateSettingRow(body, announceLabel, y)
+    local announceVersion = CreateCheckbox(announceRow, announceLabel, "Show the addon version in General chat when the addon loads.", function(value)
+        db.announceVersion = value
+    end)
+    body:SetHeight(-y + settingsRowHeight + settingsListPadding)
 
     local function RefreshOptions()
-        checkbox:SetChecked(settings.enabled)
+        simpleNameplates:SetChecked(db.simpleNameplates.enabled)
+        announceVersion:SetChecked(db.announceVersion)
     end
     defaultsButton:SetScript("OnClick", function()
         setSimpleNameplatesEnabled(true)
+        db.announceVersion = defaults.announceVersion
         RefreshOptions()
     end)
     panel:SetScript("OnShow", RefreshOptions)
@@ -803,7 +983,8 @@ local function RegisterDebugOptions(parentCategory, settings, setSimpleNameplate
     Settings.RegisterCanvasLayoutSubcategory(parentCategory, panel, "Debug")
 end
 
-local function RegisterOptions(db, refreshTransport, refreshIndicators, preview, tracking, setSimpleNameplatesEnabled, refreshAnchor, refreshCraftTimer)
+local function RegisterOptions(db, refreshTransport, refreshIndicators, preview, tracking,
+    setSimpleNameplatesEnabled, refreshAnchor, refreshCraftTimer, lootSparkles)
     local panel, defaultsButton = CreateOptionsPanel(title)
     local body = CreateSettingsBody(panel)
     local craftTimerTitle = "Craft Timer"
@@ -818,7 +999,7 @@ local function RegisterOptions(db, refreshTransport, refreshIndicators, preview,
     local indicatorsTitle = "Friendly Indicators"
     y = CreateSectionHeading(body, indicatorsTitle, y - settingsRowStep)
     local indicatorsRow = CreateSettingRow(body, indicatorsTitle, y)
-    local indicatorsCheckbox = CreateCheckbox(indicatorsRow, indicatorsTitle, "Show symbols above friendly player names. In the open world, simple names can appear when game and addon nameplates are off.", function(value)
+    local indicatorsCheckbox = CreateCheckbox(indicatorsRow, indicatorsTitle, "Mark party members, friends, and guildmates on visible nameplates, including cross-faction friends. Simple Nameplates can show nearby friendly names outdoors.", function(value)
         indicators.enabled = value
         refreshIndicators()
     end)
@@ -836,7 +1017,10 @@ local function RegisterOptions(db, refreshTransport, refreshIndicators, preview,
     local refreshIndicatorRows, cancelColourPreview
     refreshIndicatorRows, cancelColourPreview, refreshSymbolSizes = CreateIndicatorColourRows(body, y, indicators, preview, refreshIndicators)
 
-    y = CreateSectionHeading(body, "Tooltips", y - #indicatorCategories * settingsRowStep)
+    y = CreateSectionHeading(body, "Loot Sparkles", y - #indicatorCategories * settingsRowStep)
+    local refreshLootSparklesControls, closeLootSparklesDialog = CreateLootSparklesRow(body, panel, y,
+        db.lootSparkles, lootSparkles)
+    y = CreateSectionHeading(body, "Tooltips", y - settingsRowStep)
     local nextTooltipY, refreshTooltipOffsets, refreshTooltipControls, closeTooltipDialog =
         CreateTooltipRows(body, panel, y, db.mouseAnchorTooltips, db.tooltipIDs, refreshAnchor)
     y = CreateSectionHeading(body, "Tracking Manager", nextTooltipY)
@@ -869,11 +1053,12 @@ local function RegisterOptions(db, refreshTransport, refreshIndicators, preview,
         refreshTransportVertical()
     end
 
-    local function RefreshOptions()
+    local function RefreshOptions(reset)
         RefreshMeasurementControls()
         craftTimerCheckbox:SetChecked(db.craftTimerEnabled)
         indicatorsCheckbox:SetChecked(indicators.enabled)
         refreshIndicatorRows()
+        refreshLootSparklesControls(reset)
         refreshTooltipControls()
         refreshTracking()
         transportCheckbox:SetChecked(db.showTransportDestinations)
@@ -882,20 +1067,24 @@ local function RegisterOptions(db, refreshTransport, refreshIndicators, preview,
         cancelColourPreview()
         ApplyDefaults(db, defaults, true)
         ApplyIndicatorDefaults(indicators, true)
+        db.lootSparkles.enabled = false
+        addon.ApplyLootSparkleFilterDefaults(db.lootSparkles, true)
         ApplyDefaults(db.mouseAnchorTooltips, mouseAnchorDefaults, true)
         db.tooltipIDs.enabled = false
         addon.ApplyTooltipIDDefaults(db.tooltipIDs.categories, true)
         tracking.Reset()
         setSimpleNameplatesEnabled(true)
-        RefreshOptions()
+        RefreshOptions(true)
         refreshTransport()
         refreshIndicators()
         refreshAnchor()
         refreshCraftTimer()
+        lootSparkles.Refresh()
     end)
-    panel:SetScript("OnShow", RefreshOptions)
+    panel:SetScript("OnShow", function() RefreshOptions() end)
     panel:SetScript("OnHide", function()
         closeTooltipDialog()
+        closeLootSparklesDialog()
         cancelColourPreview()
     end)
     panel:RegisterEvent("UI_SCALE_CHANGED")
@@ -905,7 +1094,7 @@ local function RegisterOptions(db, refreshTransport, refreshIndicators, preview,
 
     local category = Settings.RegisterCanvasLayoutCategory(panel, title)
     Settings.RegisterAddOnCategory(category)
-    RegisterDebugOptions(category, db.simpleNameplates, setSimpleNameplatesEnabled)
+    RegisterDebugOptions(category, db, setSimpleNameplatesEnabled)
     return category
 end
 
@@ -928,6 +1117,11 @@ loader:SetScript("OnEvent", function(self, _, loadedAddonName)
         db.friendlyIndicators = {}
     end
     ApplyIndicatorDefaults(db.friendlyIndicators)
+    if type(db.lootSparkles) ~= "table" then
+        db.lootSparkles = {}
+    end
+    db.lootSparkles.enabled = db.lootSparkles.enabled == true
+    addon.ApplyLootSparkleFilterDefaults(db.lootSparkles)
     if type(db.mouseAnchorTooltips) ~= "table" then
         db.mouseAnchorTooltips = {}
     end
@@ -955,13 +1149,16 @@ loader:SetScript("OnEvent", function(self, _, loadedAddonName)
     local tracking = addon.InitializeTrackingManager(db)
     local refreshAnchor = addon.InitializeTooltipsMouseAnchor(anchor)
     local refreshCraftTimer = addon.InitializeCraftTimer(db)
+    local lootSparkles = addon.InitializeLootSparkles(db.lootSparkles)
     addon.InitializeTooltipIDs(db.tooltipIDs)
     local category = RegisterOptions(db, refreshTransport, refreshIndicators, preview, tracking,
-        setSimpleNameplatesEnabled, refreshAnchor, refreshCraftTimer)
+        setSimpleNameplatesEnabled, refreshAnchor, refreshCraftTimer, lootSparkles)
     addon.CreateTrackingMinimapButton(tracking.PopulateMenu, function()
         Settings.OpenToCategory(category:GetID())
     end)
 
-    local version = C_AddOns.GetAddOnMetadata(addonName, "Version")
-    ChatFrameUtil.DisplaySystemMessage(ChatFrame1, title .. ": v" .. version)
+    if db.announceVersion then
+        local version = C_AddOns.GetAddOnMetadata(addonName, "Version")
+        ChatFrameUtil.DisplaySystemMessage(ChatFrame1, title .. ": v" .. version)
+    end
 end)

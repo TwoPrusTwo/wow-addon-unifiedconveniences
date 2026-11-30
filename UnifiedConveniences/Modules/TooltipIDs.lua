@@ -1,7 +1,7 @@
 local _, addon = ...
 
 local groups = {
-    { title = "Collections and assets",
+    { title = "Collections and Assets",
         { "appearanceSources", "Appearance Sources" },
         { "appearances", "Appearances" },
         { "pets", "Companion Pet Species" },
@@ -33,7 +33,7 @@ local groups = {
         { "pointsOfInterest", "Points of Interest" },
         { "vignettes", "Vignettes" },
     },
-    { title = "Progression and actions",
+    { title = "Progression and Actions",
         { "criteria", "Achievement Criteria" },
         { "achievements", "Achievements and Legacy Challenges" },
         { "actionSlots", "Action Bar Slot IDs" },

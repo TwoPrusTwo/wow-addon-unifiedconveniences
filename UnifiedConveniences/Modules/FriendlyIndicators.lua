@@ -204,7 +204,7 @@ function addon.InitializeFriendlyIndicators(settings, preview)
     local function HideMarker(record)
         if record.unit then
             activeByUnit[record.unit] = nil
-            record.unit = nil
+            record.unit, record.guid = nil, nil
             record.marker:Hide()
         end
     end
@@ -218,7 +218,7 @@ function addon.InitializeFriendlyIndicators(settings, preview)
         else
             record.marker:SetVertexColor(GetNameColour(name))
         end
-        record.marker:SetShown(record.anchor:IsShown())
+        record.marker:SetShown(IsTrue(record.anchor:IsVisible()))
     end
 
     local function LayoutMarker(record, anchor)
@@ -252,17 +252,20 @@ function addon.InitializeFriendlyIndicators(settings, preview)
             HideMarker(record)
         end
         local unitFrame = plate.UnitFrame
-        if not readableUnit or not unitFrame or unitFrame:IsForbidden() or not unitFrame.name then
-            nameplateMode:ReleasePlate(plate)
-            return
-        end
-
-        local guid = GetPlayerGUID(unit)
-        if not guid or not IsTrue(UnitIsFriend("player", unit)) or guid == GetPlayerGUID("player") then
+        if not readableUnit or not IsTrue(plate:IsVisible()) or not unitFrame or unitFrame:IsForbidden() then
             nameplateMode:ReleasePlate(plate)
             return
         end
         local name = unitFrame.name
+        if not name or (name.IsForbidden and name:IsForbidden()) then
+            nameplateMode:ReleasePlate(plate)
+            return
+        end
+        local guid = GetPlayerGUID(unit)
+        if not guid or guid == GetPlayerGUID("player") then
+            nameplateMode:ReleasePlate(plate)
+            return
+        end
         local anchor = nameplateMode:UpdateName(plate, unit, name)
         local category = GetCategory(unit, guid)
         if not category then
@@ -278,7 +281,7 @@ function addon.InitializeFriendlyIndicators(settings, preview)
         if record.category ~= category then
             addon.SetFriendlyIndicatorTexture(record.marker, category)
         end
-        record.unit = unit
+        record.unit, record.guid = unit, guid
         record.category = category
         record.defaultColourKey = category.key == "party" and partyMembers[guid] or category.key
         activeByUnit[unit] = record
@@ -324,10 +327,14 @@ function addon.InitializeFriendlyIndicators(settings, preview)
     events:RegisterEvent("NAME_PLATE_UNIT_ADDED")
     events:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
     events:RegisterEvent("UNIT_NAME_UPDATE")
+    events:RegisterEvent("UNIT_FACTION")
     events:RegisterEvent("UI_SCALE_CHANGED")
     events:RegisterEvent("DISPLAY_SIZE_CHANGED")
     events:SetScript("OnEvent", function(_, event, unit)
         if not settings.enabled then
+            return
+        end
+        if event == "UNIT_FACTION" and IsInInstance() then
             return
         end
         if event == "NAME_PLATE_UNIT_REMOVED" then
@@ -340,7 +347,7 @@ function addon.InitializeFriendlyIndicators(settings, preview)
             end
             return
         end
-        if event == "NAME_PLATE_UNIT_ADDED" or event == "UNIT_NAME_UPDATE" then
+        if event == "NAME_PLATE_UNIT_ADDED" or event == "UNIT_NAME_UPDATE" or event == "UNIT_FACTION" then
             if IsReadable(unit, "string") then
                 local plate = C_NamePlate.GetNamePlateForUnit(unit)
                 if plate and not plate:IsForbidden() then
@@ -363,9 +370,20 @@ function addon.InitializeFriendlyIndicators(settings, preview)
             local plate = unitFrame:GetParent()
             if plate and not plate:IsForbidden() and plate.UnitFrame == unitFrame and unitFrame.name then
                 local name = unitFrame.name
-                local anchor = nameplateMode:RefreshName(plate, name)
                 local record = markersByPlate[plate]
+                if name.IsForbidden and name:IsForbidden() then
+                    if record then
+                        HideMarker(record)
+                    end
+                    return
+                end
+                local anchor = nameplateMode:RefreshName(plate, name)
                 if record and record.unit then
+                    local unit = plate.GetUnit and plate:GetUnit()
+                    if not IsReadable(unit, "string") or unit ~= record.unit or GetPlayerGUID(unit) ~= record.guid then
+                        HideMarker(record)
+                        return
+                    end
                     if record.anchor ~= anchor then
                         LayoutMarker(record, anchor)
                     end

@@ -121,6 +121,7 @@ local rangeCheckInterval = .1
 local closeRangeIndex, followRangeIndex = 3, 4
 local closeUnitDistance, middleUnitDistance, farUnitDistance = 0, 14, 32
 local plateRetryDelay = .1
+local combatRecoveryDelays = { 0, .1, .5 }
 
 local function IsDistance(value)
     return IsReadable(value, "number") and value >= 0 and value < math.huge
@@ -288,12 +289,22 @@ end
 
 local function GetFriendlyKind(unit)
     local friendly = UnitIsFriend("player", unit)
-    local player = UnitIsPlayer(unit)
-    if not IsReadable(friendly, "boolean") or not IsReadable(player, "boolean") then
+    if not IsReadable(friendly, "boolean") then
         return nil, false
     end
     if not friendly then
         return nil, true
+    end
+    local canAttack = UnitCanAttack("player", unit)
+    if not IsReadable(canAttack, "boolean") then
+        return nil, false
+    end
+    if canAttack then
+        return nil, true
+    end
+    local player = UnitIsPlayer(unit)
+    if not IsReadable(player, "boolean") then
+        return nil, false
     end
     if not player then
         return "npc", true
@@ -317,6 +328,7 @@ function addon.InitializeSimpleNameplates(db)
     local settingsPanel
     local expectedVisibility, pauseInCombat
     local pendingUnits, plateRetry, reconcileTimer = {}, nil, nil
+    local pausedForCombat = false
     local waitingForReadyPlate = false
     local visibleSimpleCount = 0
     local cameraZoom, rangeElapsed, scaling = fallbackCameraZoom, 0, false
@@ -435,6 +447,7 @@ function addon.InitializeSimpleNameplates(db)
     local function Stop(deferRestoration)
         local wasActive = active
         active = false
+        pausedForCombat = false
         expectedVisibility, pauseInCombat = nil, nil
         if plateRetry then
             plateRetry:Cancel()
@@ -591,6 +604,10 @@ function addon.InitializeSimpleNameplates(db)
             return false
         end
         local display = displays[plate]
+        if not kind then
+            ReleaseDisplay(display)
+            return true
+        end
         if (not display or not display.unit) and not IsNativePlateVisible(plate) then
             return nil
         end
@@ -713,17 +730,24 @@ function addon.InitializeSimpleNameplates(db)
     end
 
     local function CanAcquire()
-        local inCombat = UnitAffectingCombat("player")
-        if not saved.enabled or yielded or not settingsPanel or settingsPanel:IsShown() or InCombatLockdown()
-            or not IsReadable(inCombat, "boolean") or inCombat or HasNameplateAddon() then
+        if not saved.enabled or yielded or not settingsPanel or settingsPanel:IsShown() or HasNameplateAddon() then
             return false
         end
-        -- Existing untargeted plates may already be styled by WoW or an addon.
+        if not IsPlayerOutOfCombat() then
+            return false, true
+        end
+        -- Existing friendly plates may already be styled by WoW or an addon.
         for _, plate in pairs(C_NamePlate.GetNamePlates()) do
             if IsNativePlateVisible(plate) then
                 local unit = GetUnitForPlate(plate)
-                if not unit or IsTarget(unit) ~= true then
-                    return false
+                if not unit then
+                    return false, true
+                end
+                if IsTarget(unit) ~= true then
+                    local kind, readable = GetFriendlyKind(unit)
+                    if kind or not readable then
+                        return false, true
+                    end
                 end
             end
         end
@@ -737,8 +761,12 @@ function addon.InitializeSimpleNameplates(db)
                 matchingCategories[styles[kind].visibilityCVar] = true
             end
         end
-        if not next(matchingCategories) or not CanAcquire() then
+        if not next(matchingCategories) then
             return
+        end
+        local canAcquire, retry = CanAcquire()
+        if not canAcquire then
+            return retry
         end
 
         local expected, toEnable = {}, {}
@@ -789,22 +817,35 @@ function addon.InitializeSimpleNameplates(db)
         RefreshPlates()
     end
 
-    local function QueueReconcile()
-        if reconcileTimer or not outdoors or waitingForReadyPlate then
+    local function QueueReconcile(recoveryStarted, attempt)
+        if reconcileTimer or not outdoors or waitingForReadyPlate or (pausedForCombat and not recoveryStarted) then
             return
         end
+        local delay = recoveryStarted and math.max(0, recoveryStarted + combatRecoveryDelays[attempt] - GetTime()) or 0
         local timer
-        timer = C_Timer.NewTimer(0, function()
+        timer = C_Timer.NewTimer(delay, function()
             if reconcileTimer ~= timer then
                 return
             end
             reconcileTimer = nil
-            if outdoors and not active and not waitingForReadyPlate and not IsInInstance() and Stop() then
+            if not outdoors or active or waitingForReadyPlate or IsInInstance() then
+                return
+            end
+            local retry = recoveryStarted and not IsPlayerOutOfCombat()
+            if not retry and Stop() then
                 transitioning = true
                 local restored = RestoreLegacySettings()
                 transitioning = false
                 if restored then
-                    Acquire()
+                    retry = Acquire()
+                end
+            end
+            if recoveryStarted then
+                -- Combat plates can still be visible during the first recovery check.
+                local nextAttempt = attempt + 1
+                pausedForCombat = retry and combatRecoveryDelays[nextAttempt] ~= nil
+                if pausedForCombat then
+                    QueueReconcile(recoveryStarted, nextAttempt)
                 end
             end
         end)
@@ -847,7 +888,7 @@ function addon.InitializeSimpleNameplates(db)
             if not outdoors then
                 return nativeName
             end
-            if not active or not self:IncludesUnit(unit) or IsTarget(unit) ~= false then
+            if not active or not self:IncludesUnit(unit) or IsTarget(unit) ~= false or GetFriendlyKind(unit) ~= kind then
                 self:ReleasePlate(plate)
                 return nativeName
             end
@@ -877,7 +918,11 @@ function addon.InitializeSimpleNameplates(db)
         function mode:RefreshName(plate, nativeName)
             local display = displays[plate]
             if display and display.unit and display.kind == kind then
-                return self:UpdateName(plate, display.unit, nativeName)
+                local unit = GetUnitForPlate(plate)
+                if unit == display.unit then
+                    return self:UpdateName(plate, unit, nativeName)
+                end
+                ReleaseDisplay(display)
             end
             return nativeName
         end
@@ -903,7 +948,7 @@ function addon.InitializeSimpleNameplates(db)
                     Stop()
                 end
             end)
-            settingsPanel:HookScript("OnHide", QueueReconcile)
+            settingsPanel:HookScript("OnHide", function() QueueReconcile() end)
         end
     end
     HookSettingsPanel()
@@ -911,7 +956,8 @@ function addon.InitializeSimpleNameplates(db)
     for _, event in ipairs({
         "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD", "PLAYER_LOGOUT",
         "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "PLAYER_TARGET_CHANGED",
-        "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "UNIT_NAME_UPDATE", "FORBIDDEN_NAME_PLATE_UNIT_ADDED",
+        "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "UNIT_NAME_UPDATE", "UNIT_FACTION",
+        "FORBIDDEN_NAME_PLATE_UNIT_ADDED",
         "CVAR_UPDATE", "ADDON_LOADED",
     }) do
         events:RegisterEvent(event)
@@ -961,8 +1007,10 @@ function addon.InitializeSimpleNameplates(db)
             if not active then
                 QueueReconcile()
             end
-        elseif (active or waitingForReadyPlate) and (event == "NAME_PLATE_UNIT_ADDED" or event == "UNIT_NAME_UPDATE")
-            and IsReadable(unit, "string") then
+        elseif active and event == "UNIT_FACTION" and IsReadable(unit, "string") and unit == "player" then
+            RefreshPlates()
+        elseif (active or waitingForReadyPlate) and IsReadable(unit, "string")
+            and (event == "NAME_PLATE_UNIT_ADDED" or event == "UNIT_NAME_UPDATE" or event == "UNIT_FACTION") then
             local plate = C_NamePlate.GetNamePlateForUnit(unit)
             if event == "UNIT_NAME_UPDATE" and displays[plate] then
                 displays[plate].npcTitle = nil
@@ -983,12 +1031,17 @@ function addon.InitializeSimpleNameplates(db)
                     QueueReconcile()
                 end
             end
-        elseif event == "PLAYER_REGEN_DISABLED" and active and pauseInCombat then
+        elseif event == "PLAYER_REGEN_DISABLED" and (pausedForCombat or (active and pauseInCombat)) then
             Stop()
+            pausedForCombat = true
         elseif event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_REGEN_DISABLED" then
             RefreshPlates()
             if not active then
-                QueueReconcile()
+                if event == "PLAYER_REGEN_ENABLED" and pausedForCombat then
+                    QueueReconcile(GetTime(), 1)
+                else
+                    QueueReconcile()
+                end
             end
         end
     end)
